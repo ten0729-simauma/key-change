@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121218">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="キー変更">
+<title>キー変更プレーヤー</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main>
+  <!-- 再生 -->
+  <section id="view-player" class="view active">
+    <div id="stage">
+      <video id="media" playsinline preload="metadata"></video>
+      <div id="audioArt">♪</div>
+      <div id="ytBox" hidden><div id="ytPlayer"></div></div>
+    </div>
+
+    <div class="titlebar">
+      <div id="nowTitle" class="title">曲が選ばれていません</div>
+      <button id="favBtn" class="icon" aria-label="お気に入り">☆</button>
+    </div>
+
+    <div class="seek">
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="再生位置">
+      <div class="times"><span id="curTime">0:00</span><span id="abLabel"></span><span id="durTime">0:00</span></div>
+    </div>
+
+    <div class="transport">
+      <button id="prevBtn" aria-label="前の曲">⏮</button>
+      <button id="rewBtn" aria-label="早戻し（長押し）">⏪</button>
+      <button id="back5">−5秒</button>
+      <button id="playBtn" class="play" aria-label="再生・一時停止">▶</button>
+      <button id="fwd5">+5秒</button>
+      <button id="ffBtn" aria-label="早送り（長押し）">⏩</button>
+      <button id="nextBtn" aria-label="次の曲">⏭</button>
+    </div>
+
+    <div class="card" id="keyCard">
+      <div class="keyrow">
+        <button id="keyDown" class="keybtn" aria-label="キーを下げる">♭<small>下げる</small></button>
+        <button id="keyValue" class="keyvalue" title="タップで原曲キーに戻す"><b id="keyNum">0</b><small id="keyName">原曲キー</small></button>
+        <button id="keyUp" class="keybtn" aria-label="キーを上げる">♯<small>上げる</small></button>
+      </div>
+      <p id="keyNote" class="note" hidden>YouTubeの音声はキー変更できません。上の数字は「歌いたいキー」のメモとして保存されます。</p>
+    </div>
+
+    <details class="card" id="toneCard">
+      <summary>速さ・微調整・ボーカル低減</summary>
+      <label class="row">速さ <input id="speed" type="range" min="0.5" max="1.5" step="0.05" value="1"><output id="speedOut">1.00x</output></label>
+      <label class="row">微調整 <input id="cents" type="range" min="-50" max="50" step="1" value="0"><output id="centsOut">0</output></label>
+      <label class="row check"><input id="vocalCut" type="checkbox"> ボーカル低減（ステレオ音源のみ・効果は曲による）</label>
+      <label class="row">音量 <input id="volume" type="range" min="0" max="1" step="0.01" value="1"><output id="volOut">100%</output></label>
+      <button id="resetTone">キー・速さを元に戻す</button>
+    </details>
+
+    <div class="card">
+      <div class="btnrow">
+        <button id="aBtn">A点</button>
+        <button id="bBtn">B点</button>
+        <button id="abClear">解除</button>
+        <button id="repeatBtn">リピート: なし</button>
+      </div>
+      <div class="btnrow"><button id="markBtn">＋ 今の位置を頭出し登録</button></div>
+      <ul id="marks" class="marks"></ul>
+    </div>
+
+    <div class="card" id="memoCard">
+      <label>曲名<input id="titleInput" type="text"></label>
+      <label>原曲キー<select id="origKey"></select></label>
+      <label>メモ<textarea id="memo" rows="3" placeholder="例：サビがきつい日は−2"></textarea></label>
+    </div>
+  </section>
+
+  <!-- ライブラリ -->
+  <section id="view-library" class="view">
+    <div class="toolbar">
+      <label class="primary filebtn">＋ 音声・動画を追加<input id="fileInput" type="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.mp4,.mov,.webm" multiple hidden></label>
+    </div>
+    <div class="ytadd">
+      <input id="ytUrl" type="url" inputmode="url" placeholder="YouTubeのURLを貼り付け">
+      <button id="ytAdd">追加</button>
+    </div>
+    <div class="filters">
+      <input id="search" type="search" placeholder="曲名・メモで検索">
+      <select id="sort">
+        <option value="added">追加順</option>
+        <option value="played">最近再生</option>
+        <option value="title">曲名順</option>
+      </select>
+    </div>
+    <div class="chips">
+      <button data-filter="all" class="on">すべて</button>
+      <button data-filter="fav">★お気に入り</button>
+      <button data-filter="file">ファイル</button>
+      <button data-filter="yt">YouTube</button>
+    </div>
+    <ul id="list" class="list"></ul>
+  </section>
+
+  <!-- 設定 -->
+  <section id="view-settings" class="view">
+    <div class="card">
+      <label class="row check"><input id="wake" type="checkbox"> 再生中は画面を消さない</label>
+      <div id="storageInfo" class="note"></div>
+    </div>
+    <div class="card">
+      <h2>バックアップ</h2>
+      <p class="note">キー・メモ・お気に入り・頭出し・YouTubeのリストを保存します。音声・動画ファイル本体は含まれません。復元後に同じファイルを追加すると、設定が引き継がれます。</p>
+      <div class="btnrow">
+        <button id="exportBtn">書き出す</button>
+        <label class="filebtn">読み込む<input id="importInput" type="file" accept=".json,application/json" hidden></label>
+      </div>
+    </div>
+    <div class="card">
+      <h2>使い方のヒント</h2>
+      <ul class="note">
+        <li>⏪⏩ は長押ししている間だけ早戻し・早送りします。</li>
+        <li>キーの数字をタップすると原曲キーに戻ります。</li>
+        <li>キー・速さ・メモは曲ごとに自動保存されます。</li>
+        <li>ホーム画面に追加すると、アプリのように使えます。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<div id="toast" role="status"></div>
+
+<nav>
+  <button data-view="player" class="on">▶<span>再生</span></button>
+  <button data-view="library">♫<span>ライブラリ</span></button>
+  <button data-view="settings">⚙<span>設定</span></button>
+</nav>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
