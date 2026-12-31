@@ -5,12 +5,19 @@ const media = $('media');
 
 // ---------- 保存（IndexedDB） ----------
 const dbReady = new Promise((resolve, reject) => {
-  const req = indexedDB.open('keychanger', 1);
+  const req = indexedDB.open('keychanger', 2);
   req.onupgradeneeded = () => {
-    req.result.createObjectStore('tracks', { keyPath: 'id' }); // 曲の情報
-    req.result.createObjectStore('files');                     // ファイル本体
+    const d = req.result;
+    const has = (name) => d.objectStoreNames.contains(name);
+    if (!has('tracks')) d.createObjectStore('tracks', { keyPath: 'id' });   // 曲の情報
+    if (!has('files')) d.createObjectStore('files');                        // ファイル本体
+    if (!has('folders')) d.createObjectStore('folders', { keyPath: 'id' }); // フォルダ
   };
-  req.onsuccess = () => resolve(req.result);
+  req.onblocked = () => toast('このアプリを開いている他の画面を閉じてください');
+  req.onsuccess = () => {
+    req.result.onversionchange = () => req.result.close();
+    resolve(req.result);
+  };
   req.onerror = () => reject(req.error);
 });
 
@@ -23,28 +30,36 @@ async function db(store, mode, fn) {
     tx.onerror = tx.onabort = () => reject(tx.error);
   });
 }
-const saveTrack = (t) => db('tracks', 'readwrite', (s) => s.put(t)).catch(() => toast('保存に失敗しました'));
+const save = (store, value) => db(store, 'readwrite', (s) => s.put(value)).catch(() => toast('保存に失敗しました'));
+const saveTrack = (t) => save('tracks', t);
+const saveFolder = (f) => save('folders', f);
 
 // ---------- 状態 ----------
 let tracks = [];
+let folders = [];
 let current = null;          // 再生中の曲
 let objectUrl = null;
-let filter = 'all';
+let view = 'all';            // ライブラリで開いている場所：'all' / 'fav' / フォルダID
+let queue = 'all';           // 前後の曲をたどる場所
+let reordering = false;
 let abA = null, abB = null;
 let seeking = false;
 let loadSeq = 0;
-const settings = Object.assign({ repeat: 'off', volume: 1, wake: false, sort: 'added' },
+const settings = Object.assign({ repeat: 'off', volume: 1, wake: false, sort: 'added', lyricsSize: 22 },
   JSON.parse(localStorage.getItem('settings') || '{}'));
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
 
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 function newTrack(props) {
   return {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    id: newId(), type: 'file',
     title: '', key: 0, cents: 0, speed: 1, vocalCut: false, origKey: '',
-    fav: false, memo: '', marks: [], addedAt: Date.now(), playedAt: 0,
+    fav: false, memo: '', lyrics: '', marks: [], addedAt: Date.now(), playedAt: 0,
     ...props,
   };
 }
+
+const folderOf = (id) => folders.find((f) => f.id === id);
 
 // ---------- 音声処理 ----------
 let ctx, source, gainNode, stretch, stretchLoading, vocalIn, vocalOut;
@@ -87,7 +102,7 @@ function buildVocalCut() {
   low.connect(vocalOut);
 }
 
-const shiftAmount = () => (current && current.type === 'file' ? current.key + current.cents / 100 : 0);
+const shiftAmount = () => (current ? current.key + current.cents / 100 : 0);
 
 function loadStretch() {
   stretchLoading ||= (async () => {
@@ -126,134 +141,80 @@ async function route() {
   }
 }
 
-// ---------- YouTube ----------
-let yt = null, ytReady = null;
-
-function loadYouTubeApi() {
-  ytReady ||= new Promise((resolve, reject) => {
-    window.onYouTubeIframeAPIReady = () => {
-      const player = new YT.Player('ytPlayer', {
-        width: '100%', height: '100%',
-        playerVars: { playsinline: 1, rel: 0 },
-        events: {
-          onReady: () => { yt = player; resolve(); },
-          onStateChange: onYtState,
-          onError: () => toast('この動画は埋め込み再生できません'),
-        },
-      });
-    };
-    const s = document.createElement('script');
-    s.src = 'https://www.youtube.com/iframe_api';
-    s.onerror = () => { ytReady = null; s.remove(); reject(new Error('offline')); };
-    document.head.append(s);
-  });
-  return ytReady;
-}
-
-function onYtState(e) {
-  if (current?.type !== 'yt') return;
-  $('playBtn').textContent = e.data === 1 ? '⏸' : '▶';
-  if (e.data === 1 || e.data === 5) { // 再生中・読み込み完了
-    const title = yt.getVideoData?.().title;
-    if (title && current.autoTitle) {
-      current.title = title;
-      current.autoTitle = false;
-      saveTrack(current);
-      showTrack();
-      renderList();
-    }
-    yt.setPlaybackRate(current.speed);
-    yt.setVolume(settings.volume * 100);
-  }
-  if (e.data === 0) onEnded();
-}
-
-function youtubeId(text) {
-  try {
-    const u = new URL(text.trim());
-    const host = u.hostname.replace(/^(www|m|music)\./, '');
-    let id = null;
-    if (host === 'youtu.be') id = u.pathname.slice(1);
-    else if (host === 'youtube.com') {
-      id = u.searchParams.get('v') || u.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1];
-    }
-    return /^[\w-]{11}$/.test(id || '') ? id : null;
-  } catch { return null; }
-}
-
-// ---------- 再生の共通操作 ----------
-const isYt = () => current?.type === 'yt';
-const now = () => (isYt() ? yt?.getCurrentTime?.() || 0 : media.currentTime || 0);
-const duration = () => {
-  const d = isYt() ? yt?.getDuration?.() : media.duration;
-  return Number.isFinite(d) ? d : 0;
-};
-const paused = () => (isYt() ? yt?.getPlayerState?.() !== 1 : media.paused);
+// ---------- 再生 ----------
+const now = () => media.currentTime || 0;
+const duration = () => (Number.isFinite(media.duration) ? media.duration : 0);
 
 function seekTo(t) {
   if (!current) return;
   t = Math.max(0, Math.min(t, duration() || t));
-  if (isYt()) yt?.seekTo?.(t, true);
-  else media.currentTime = t;
+  media.currentTime = t;
   updateTime(t);
 }
 
 function play() {
   if (!current) return showView('library');
-  if (isYt()) return yt?.playVideo?.();
   initAudio();
   media.play().catch((e) => { if (e.name !== 'AbortError') toast('再生できませんでした。もう一度▶を押してください'); });
 }
-function pause() {
-  if (isYt()) yt?.pauseVideo?.();
-  else media.pause();
-}
-const togglePlay = () => (paused() ? play() : pause());
+const pause = () => media.pause();
+const togglePlay = () => (media.paused ? play() : pause());
 
 async function selectTrack(track, autoplay = true) {
   const seq = ++loadSeq;
   if (autoplay) initAudio(); // タップ直後に呼ぶ必要がある
-  let blob = null;
-  if (track.type === 'file') {
-    blob = await db('files', 'readonly', (s) => s.get(track.id));
-    if (seq !== loadSeq) return;
-    if (!blob) return toast('ファイル本体がありません。同じファイルを追加し直してください');
-  }
+  const blob = await db('files', 'readonly', (s) => s.get(track.id));
+  if (seq !== loadSeq) return;
+  if (!blob) return toast('ファイル本体がありません。同じファイルを追加し直してください');
   media.pause();
-  yt?.pauseVideo?.();
   current = track;
   abA = abB = null;
   track.playedAt = Date.now();
   saveTrack(track);
   $('stage').className = '';
-  $('ytBox').hidden = track.type !== 'yt';
-  $('playBtn').textContent = '▶';
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
+  objectUrl = URL.createObjectURL(blob);
+  media.src = objectUrl;
+  applySpeed();
+  route();
   showTrack();
-  renderList();
+  renderLibrary();
   updateTime(0);
-
-  if (track.type === 'yt') {
-    $('stage').classList.add('yt');
-    media.removeAttribute('src');
-    media.load();
-    try { await loadYouTubeApi(); } catch { return toast('YouTubeに接続できません'); }
-    if (seq !== loadSeq) return;
-    if (autoplay) yt.loadVideoById(track.ytId);
-    else yt.cueVideoById(track.ytId);
-  } else {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = URL.createObjectURL(blob);
-    media.src = objectUrl;
-    applySpeed();
-    route();
-    if (autoplay) play();
-  }
+  setPlayIcon();
   setMediaSession();
+  if (autoplay) play();
 }
 
-// 今の絞り込み表示の順で前後の曲へ
+// 場所（すべて・お気に入り・フォルダ）に入っている曲を順番どおりに返す
+function tracksIn(place) {
+  const folder = folderOf(place);
+  if (folder) return folder.items.map((id) => tracks.find((t) => t.id === id)).filter(Boolean);
+  const by = {
+    added: (a, b) => b.addedAt - a.addedAt,
+    played: (a, b) => b.playedAt - a.playedAt,
+    title: (a, b) => a.title.localeCompare(b.title, 'ja'),
+  }[settings.sort];
+  return tracks.filter((t) => place !== 'fav' || t.fav).sort(by);
+}
+
+// 再生開始時に順番を固定する（「最近再生」順が再生のたびに入れ替わらないように）
+let order = [];
+function playFrom(place, track) {
+  queue = place;
+  order = tracksIn(place).map((t) => t.id);
+  showView('player');
+  selectTrack(track);
+}
+
+function queueTracks() {
+  // フォルダは編集後の順番をそのまま使う
+  if (folderOf(queue)) return tracksIn(queue);
+  const list = order.map((id) => tracks.find((t) => t.id === id)).filter(Boolean);
+  return list.length ? list : tracksIn('all');
+}
+
 function step(dir) {
-  const list = visibleTracks();
+  const list = queueTracks();
   if (!list.length) return;
   const i = list.findIndex((t) => t.id === current?.id);
   selectTrack(list[(i + dir + list.length) % list.length]);
@@ -263,6 +224,12 @@ function onEnded() {
   if (abA !== null && abB === null) return (seekTo(abA), play());
   if (settings.repeat === 'one') return (seekTo(0), play());
   if (settings.repeat === 'all') return step(1);
+  // フォルダ再生中は最後の曲まで続けて流す
+  if (folderOf(queue)) {
+    const list = queueTracks();
+    const i = list.findIndex((t) => t.id === current?.id);
+    if (i >= 0 && i < list.length - 1) selectTrack(list[i + 1]);
+  }
 }
 
 // ---------- 画面表示 ----------
@@ -284,28 +251,34 @@ function shiftedKeyName(orig, semis) {
 function showTrack() {
   const t = current;
   $('nowTitle').textContent = t ? t.title : '曲が選ばれていません';
+  const folder = folderOf(queue);
+  const pos = folder && t ? folder.items.indexOf(t.id) : -1;
+  $('queueLabel').textContent = pos >= 0 ? `📁 ${folder.name}　${pos + 1} / ${folder.items.length}` : '';
   $('favBtn').textContent = t?.fav ? '★' : '☆';
   $('favBtn').classList.toggle('on', !!t?.fav);
   $('keyNum').textContent = signed(t?.key || 0);
   const name = shiftedKeyName(t?.origKey, t?.key || 0);
   $('keyName').textContent = name ? `${t.origKey} → ${name}` : (t?.key ? '半音単位' : '原曲キー');
-  $('keyNote').hidden = t?.type !== 'yt';
   $('speed').value = t?.speed ?? 1;
   $('speedOut').textContent = `${(t?.speed ?? 1).toFixed(2)}x`;
   $('cents').value = t?.cents ?? 0;
   $('centsOut').textContent = signed(t?.cents ?? 0);
-  $('cents').disabled = $('vocalCut').disabled = t?.type === 'yt';
   $('vocalCut').checked = !!t?.vocalCut;
   // 入力中の欄は上書きしない
-  for (const [id, value] of [['titleInput', t?.title], ['memo', t?.memo], ['origKey', t?.origKey]]) {
+  for (const [id, value] of [['lyrics', t?.lyrics], ['memo', t?.memo], ['origKey', t?.origKey]]) {
     if (document.activeElement !== $(id)) $(id).value = value || '';
   }
-  for (const id of ['favBtn', 'keyUp', 'keyDown', 'keyValue', 'titleInput', 'memo', 'origKey', 'markBtn', 'aBtn', 'bBtn', 'resetTone']) {
+  for (const id of ['renameBtn', 'folderBtn', 'favBtn', 'keyUp', 'keyDown', 'keyValue', 'lyrics', 'lyricsOpen',
+    'memo', 'origKey', 'markBtn', 'aBtn', 'bBtn', 'resetTone']) {
     $(id).disabled = !t;
   }
   $('repeatBtn').textContent = `繰返し: ${{ off: 'なし', one: '1曲', all: '全曲' }[settings.repeat]}`;
   showAb();
   renderMarks();
+}
+
+function setPlayIcon() {
+  $('playBtn').textContent = $('lyPlay').textContent = media.paused ? '▶' : '⏸';
 }
 
 function showAb() {
@@ -324,7 +297,7 @@ function updateTime(t = now()) {
 }
 
 setInterval(() => {
-  if (!current || paused()) return;
+  if (!current || media.paused) return;
   const t = now();
   if (abA !== null && abB !== null && t >= abB) return seekTo(abA);
   updateTime(t);
@@ -360,59 +333,167 @@ function renderMarks() {
   )));
 }
 
-function visibleTracks() {
-  const q = $('search').value.trim().toLowerCase();
-  const by = {
-    added: (a, b) => b.addedAt - a.addedAt,
-    played: (a, b) => b.playedAt - a.playedAt,
-    title: (a, b) => a.title.localeCompare(b.title, 'ja'),
-  }[settings.sort];
-  return tracks
-    .filter((t) => filter === 'all' || (filter === 'fav' ? t.fav : t.type === filter))
-    .filter((t) => !q || `${t.title}\n${t.memo}`.toLowerCase().includes(q))
-    .sort(by);
-}
+// ---------- ライブラリ ----------
+function renderLibrary() {
+  if (view !== 'all' && view !== 'fav' && !folderOf(view)) view = 'all';
+  const folder = folderOf(view);
+  if (!folder) reordering = false;
 
-function renderList() {
-  const rows = visibleTracks().map((t) => {
-    const meta = [t.type === 'yt' ? 'YouTube' : 'ファイル', `キー ${signed(t.key)}`];
+  const chip = (id, label) => el('button', {
+    textContent: label, className: view === id ? 'on' : '',
+    onclick: () => { view = id; reordering = false; renderLibrary(); },
+  });
+  $('folderBar').replaceChildren(
+    chip('all', 'すべて'),
+    chip('fav', '★お気に入り'),
+    ...folders.map((f) => chip(f.id, `📁 ${f.name}`)),
+    el('button', { textContent: '＋フォルダ', className: 'newfolder', onclick: () => { const f = createFolder(); if (f) { view = f.id; renderLibrary(); } } }),
+  );
+
+  $('folderTools').hidden = !folder;
+  $('reorderBtn').textContent = reordering ? '順番の変更を終了' : '順番を変える';
+  $('reorderBtn').classList.toggle('on', reordering);
+  $('sort').hidden = !!folder;
+  $('search').hidden = reordering;
+
+  const q = reordering ? '' : $('search').value.trim().toLowerCase();
+  const list = tracksIn(view).filter((t) => !q || `${t.title}\n${t.memo}\n${t.lyrics || ''}`.toLowerCase().includes(q));
+
+  const rows = list.map((t, i) => {
+    const meta = [`キー ${signed(t.key)}`];
     if (t.speed !== 1) meta.push(`${t.speed.toFixed(2)}x`);
     if (t.hasFile === false) meta.push('要ファイル追加');
+    if (t.lyrics) meta.push('歌詞あり');
     if (t.memo) meta.push(t.memo.replace(/\n/g, ' '));
-    return el('li', { className: t.id === current?.id ? 'current' : '' },
-      el('button', { className: 'item', onclick: () => { showView('player'); selectTrack(t); } },
-        el('span', { className: 'name', textContent: t.title }),
-        el('span', { className: 'meta', textContent: meta.join('・') })),
+    const buttons = reordering ? [
+      el('button', { className: 'icon', textContent: '↑', ariaLabel: '上へ', disabled: i === 0, onclick: () => move(folder, t.id, -1) }),
+      el('button', { className: 'icon', textContent: '↓', ariaLabel: '下へ', disabled: i === list.length - 1, onclick: () => move(folder, t.id, 1) }),
+    ] : [
       el('button', {
         className: 'icon', textContent: t.fav ? '★' : '☆', ariaLabel: 'お気に入り',
-        onclick: () => { t.fav = !t.fav; saveTrack(t); showTrack(); renderList(); },
+        onclick: () => { t.fav = !t.fav; saveTrack(t); showTrack(); renderLibrary(); },
       }),
-      el('button', { className: 'icon', textContent: '🗑', ariaLabel: '削除', onclick: () => removeTrack(t) }),
+      el('button', { className: 'icon', textContent: '⋯', ariaLabel: 'メニュー', onclick: () => trackMenu(t) }),
+    ];
+    return el('li', { className: t.id === current?.id ? 'current' : '' },
+      el('button', { className: 'item', onclick: () => playFrom(view, t) },
+        el('span', { className: 'name', textContent: t.title }),
+        el('span', { className: 'meta', textContent: meta.join('・') })),
+      ...buttons,
     );
   });
-  $('list').replaceChildren(...(rows.length ? rows : [el('li', { className: 'empty', textContent: '曲がありません' })]));
+  const empty = folder && !folder.items.length ? '「曲を追加」で、このフォルダに曲を入れてください' : '曲がありません';
+  $('list').replaceChildren(...(rows.length ? rows : [el('li', { className: 'empty', textContent: empty })]));
+}
+
+function refresh() {
+  renderLibrary();
+  showTrack();
+}
+
+// ---------- フォルダ・曲の操作 ----------
+function createFolder() {
+  const name = prompt('新しいフォルダの名前')?.trim();
+  if (!name) return null;
+  const folder = { id: newId(), name, items: [], createdAt: Date.now() };
+  folders.push(folder);
+  saveFolder(folder);
+  return folder;
+}
+
+function setInFolder(folder, trackId, on) {
+  folder.items = folder.items.filter((id) => id !== trackId);
+  if (on) folder.items.push(trackId);
+  saveFolder(folder);
+}
+
+function move(folder, trackId, dir) {
+  const i = folder.items.indexOf(trackId);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= folder.items.length) return;
+  [folder.items[i], folder.items[j]] = [folder.items[j], folder.items[i]];
+  saveFolder(folder);
+  refresh();
+}
+
+function renameTrack(t) {
+  const title = prompt('曲の名前（このアプリ内の表示名です）', t.title)?.trim();
+  if (!title) return;
+  t.title = title;
+  saveTrack(t);
+  refresh();
+  if (t === current) setMediaSession();
+}
+
+function openSheet(title, ...content) {
+  $('sheetTitle').textContent = title;
+  $('sheetBody').replaceChildren(...content);
+  if (!$('sheet').open) $('sheet').showModal();
+}
+const closeSheet = () => $('sheet').close();
+
+const checkRow = (label, checked, onchange) => {
+  const input = el('input', { type: 'checkbox', checked });
+  input.onchange = () => onchange(input.checked);
+  return el('label', { className: 'pick' }, input, el('span', { textContent: label }));
+};
+
+// この曲を入れるフォルダを選ぶ
+function folderPicker(t) {
+  openSheet(`「${t.title}」を入れるフォルダ`,
+    ...folders.map((f) => checkRow(f.name, f.items.includes(t.id), (on) => { setInFolder(f, t.id, on); refresh(); })),
+    el('button', {
+      textContent: '＋ 新しいフォルダ',
+      onclick: () => {
+        const f = createFolder();
+        if (!f) return;
+        setInFolder(f, t.id, true);
+        refresh();
+        folderPicker(t);
+      },
+    }),
+  );
+}
+
+// フォルダに入れる曲を選ぶ
+function songPicker(folder) {
+  const all = tracksIn('all');
+  openSheet(`「${folder.name}」に入れる曲`,
+    ...(all.length
+      ? all.map((t) => checkRow(t.title, folder.items.includes(t.id), (on) => { setInFolder(folder, t.id, on); refresh(); }))
+      : [el('p', { className: 'note', textContent: '先に「＋ 音声・動画を追加」で曲を登録してください' })]),
+  );
+}
+
+function trackMenu(t) {
+  const folder = folderOf(view);
+  const item = (label, fn) => el('button', { textContent: label, onclick: fn });
+  openSheet(t.title,
+    item('✎ 名前を変更', () => { closeSheet(); renameTrack(t); }),
+    item('📁 フォルダに追加', () => folderPicker(t)),
+    ...(folder ? [item('このフォルダから外す', () => { setInFolder(folder, t.id, false); closeSheet(); refresh(); })] : []),
+    item('🗑 曲を削除', () => { closeSheet(); removeTrack(t); }),
+  );
 }
 
 async function removeTrack(t) {
-  if (!confirm(`「${t.title}」を削除しますか？\nメモやキー設定も消えます。`)) return;
+  if (!confirm(`「${t.title}」を削除しますか？\n歌詞・メモ・キー設定も消えます。`)) return;
   await db('tracks', 'readwrite', (s) => s.delete(t.id));
   await db('files', 'readwrite', (s) => s.delete(t.id));
   tracks = tracks.filter((x) => x !== t);
+  for (const f of folders) if (f.items.includes(t.id)) setInFolder(f, t.id, false);
   if (current === t) {
     loadSeq++;
     media.pause();
     media.removeAttribute('src');
     media.load();
-    yt?.stopVideo?.();
     current = null;
     abA = abB = null;
     $('stage').className = '';
-    $('ytBox').hidden = true;
-    $('playBtn').textContent = '▶';
+    setPlayIcon();
     updateTime(0);
-    showTrack();
   }
-  renderList();
+  refresh();
   showStorage();
 }
 
@@ -438,12 +519,13 @@ async function showStorage() {
 
 // ---------- 曲の追加・バックアップ ----------
 async function addFiles(files) {
+  const folder = folderOf(view); // フォルダを開いて追加したら、そのフォルダにも入れる
   let added = 0, firstTrack = null;
   for (const file of files) {
     // 同じファイル（名前とサイズが一致）は設定を引き継ぐ
-    let track = tracks.find((t) => t.type === 'file' && t.name === file.name && t.size === file.size);
+    let track = tracks.find((t) => t.name === file.name && t.size === file.size);
     const isNew = !track;
-    track ||= newTrack({ type: 'file', name: file.name, size: file.size, title: file.name.replace(/\.[^.]+$/, '') });
+    track ||= newTrack({ name: file.name, size: file.size, title: file.name.replace(/\.[^.]+$/, '') });
     try {
       await db('files', 'readwrite', (s) => s.put(file, track.id));
     } catch {
@@ -453,31 +535,18 @@ async function addFiles(files) {
     delete track.hasFile;
     await saveTrack(track);
     if (isNew) tracks.push(track);
+    if (folder && !folder.items.includes(track.id)) setInFolder(folder, track.id, true);
     firstTrack ||= track;
     added++;
   }
   navigator.storage?.persist?.();
-  renderList();
+  refresh();
   if (added) toast(`${added}件追加しました`);
   if (!current && firstTrack) selectTrack(firstTrack, false);
 }
 
-function addYouTube() {
-  const ytId = youtubeId($('ytUrl').value);
-  if (!ytId) return toast('YouTubeのURLを確認してください');
-  let track = tracks.find((t) => t.ytId === ytId);
-  if (!track) {
-    track = newTrack({ type: 'yt', ytId, title: `YouTube ${ytId}`, autoTitle: true });
-    tracks.push(track);
-    saveTrack(track);
-  }
-  $('ytUrl').value = '';
-  showView('player');
-  selectTrack(track, false);
-}
-
 function exportBackup() {
-  const blob = new Blob([JSON.stringify({ app: 'keychanger', tracks }, null, 1)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'keychanger', tracks, folders }, null, 1)], { type: 'application/json' });
   const a = el('a', { href: URL.createObjectURL(blob), download: `keychanger-backup-${new Date().toISOString().slice(0, 10)}.json` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -487,24 +556,30 @@ async function importBackup(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { /* 下で判定 */ }
   if (data?.app !== 'keychanger' || !Array.isArray(data.tracks)) return toast('このアプリのバックアップではありません');
-  let count = 0;
+  const idMap = new Map(); // バックアップ内のID → この端末のID
   for (const raw of data.tracks) {
-    if (!raw?.id || !['file', 'yt'].includes(raw.type)) continue;
+    if (!raw?.id || raw.type !== 'file') continue;
     const t = newTrack(raw);
-    const same = tracks.find((x) => x.id === t.id
-      || (t.type === 'yt' ? x.ytId === t.ytId : x.name === t.name && x.size === t.size));
+    const same = tracks.find((x) => x.id === t.id || (x.name === t.name && x.size === t.size));
     if (same) Object.assign(same, t, { id: same.id, hasFile: same.hasFile });
     else {
-      if (t.type === 'file') t.hasFile = false;
+      t.hasFile = false;
       tracks.push(t);
     }
+    idMap.set(raw.id, (same || t).id);
     await saveTrack(same || t);
-    count++;
   }
-  showTrack();
+  for (const raw of Array.isArray(data.folders) ? data.folders : []) {
+    if (!raw?.id || !Array.isArray(raw.items)) continue;
+    let f = folders.find((x) => x.id === raw.id || x.name === raw.name);
+    if (!f) folders.push((f = { id: raw.id, name: String(raw.name), items: [], createdAt: raw.createdAt || Date.now() }));
+    const restored = raw.items.map((id) => idMap.get(id)).filter(Boolean);
+    f.items = [...new Set([...restored, ...f.items])];
+    await saveFolder(f);
+  }
+  refresh();
   route();
-  renderList();
-  toast(`${count}件読み込みました`);
+  toast(`${idMap.size}曲読み込みました`);
 }
 
 // ---------- ロック画面の操作・画面ON ----------
@@ -528,7 +603,9 @@ if ('mediaSession' in navigator) {
 
 let wakeLock = null;
 async function updateWakeLock() {
-  const want = settings.wake && current && !paused() && document.visibilityState === 'visible';
+  // 歌詞の大きな表示中は、止めていても画面を消さない
+  const want = document.visibilityState === 'visible'
+    && ($('lyricsView').open || (settings.wake && current && !media.paused));
   try {
     if (want && (!wakeLock || wakeLock.released)) wakeLock = await navigator.wakeLock?.request('screen');
     else if (!want && wakeLock) { await wakeLock.release(); wakeLock = null; }
@@ -545,20 +622,18 @@ function update(changes) {
   Object.assign(current, changes);
   saveTrack(current);
   showTrack();
-  renderList();
+  renderLibrary();
 }
 
 function applySpeed() {
-  const speed = current?.speed ?? 1;
   media.preservesPitch = media.webkitPreservesPitch = true;
-  media.defaultPlaybackRate = media.playbackRate = speed;
-  if (isYt()) yt?.setPlaybackRate?.(speed);
+  media.defaultPlaybackRate = media.playbackRate = current?.speed ?? 1;
 }
 
 function changeKey(delta) {
   if (!current) return;
   const key = Math.max(-12, Math.min(12, delta === 0 ? 0 : current.key + delta));
-  if (current.type === 'file') initAudio();
+  initAudio();
   update({ key });
   route();
   setMediaSession();
@@ -581,11 +656,11 @@ function holdToScan(button, dir) {
   button.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-$('playBtn').onclick = togglePlay;
+$('playBtn').onclick = $('lyPlay').onclick = togglePlay;
 media.onclick = togglePlay;
 $('audioArt').onclick = togglePlay;
-$('back5').onclick = () => seekTo(now() - 5);
-$('fwd5').onclick = () => seekTo(now() + 5);
+$('back5').onclick = $('lyBack').onclick = () => seekTo(now() - 5);
+$('fwd5').onclick = $('lyFwd').onclick = () => seekTo(now() + 5);
 holdToScan($('rewBtn'), -1);
 holdToScan($('ffBtn'), 1);
 $('prevBtn').onclick = () => (now() > 3 ? seekTo(0) : step(-1));
@@ -608,17 +683,40 @@ $('volume').oninput = () => {
   $('volOut').textContent = `${Math.round(settings.volume * 100)}%`;
   if (gainNode) gainNode.gain.value = settings.volume;
   else media.volume = settings.volume;
-  yt?.setVolume?.(settings.volume * 100);
   saveSettings();
 };
 $('resetTone').onclick = () => { update({ key: 0, cents: 0, speed: 1, vocalCut: false }); applySpeed(); route(); };
 
+$('renameBtn').onclick = () => renameTrack(current);
+$('folderBtn').onclick = () => folderPicker(current);
 $('favBtn').onclick = () => update({ fav: !current.fav });
-$('titleInput').onchange = () => update({ title: $('titleInput').value.trim() || current.title, autoTitle: false });
+$('lyrics').oninput = () => update({ lyrics: $('lyrics').value });
 $('memo').oninput = () => update({ memo: $('memo').value });
 $('origKey').append(el('option', { value: '', textContent: '未設定' }),
   ...['', 'm'].flatMap((m) => NOTES.map((n) => el('option', { value: n + m, textContent: n + m }))));
 $('origKey').onchange = () => update({ origKey: $('origKey').value });
+
+const applyLyricsSize = () => { $('lyricsText').style.fontSize = `${settings.lyricsSize}px`; };
+const resizeLyrics = (d) => {
+  settings.lyricsSize = Math.max(14, Math.min(48, settings.lyricsSize + d));
+  applyLyricsSize();
+  saveSettings();
+};
+function showLyrics() {
+  $('lyricsTitle').textContent = current.title;
+  $('lyricsText').textContent = current.lyrics || '歌詞がまだ入力されていません';
+}
+$('lyricsOpen').onclick = () => {
+  showLyrics();
+  applyLyricsSize();
+  $('lyricsView').showModal();
+  $('lyricsText').scrollTop = 0;
+  updateWakeLock();
+};
+$('lyricsClose').onclick = () => $('lyricsView').close();
+$('fontDown').onclick = () => resizeLyrics(-2);
+$('fontUp').onclick = () => resizeLyrics(2);
+$('sheetClose').onclick = closeSheet;
 
 $('aBtn').onclick = () => { abA = now(); if (abB !== null && abB <= abA) abB = null; showAb(); };
 $('bBtn').onclick = () => {
@@ -642,12 +740,13 @@ $('markBtn').onclick = () => {
   renderMarks();
 };
 
-media.addEventListener('play', () => { $('playBtn').textContent = '⏸'; });
-media.addEventListener('pause', () => { if (!isYt()) $('playBtn').textContent = '▶'; });
+media.addEventListener('play', setPlayIcon);
+media.addEventListener('pause', setPlayIcon);
 media.addEventListener('ended', onEnded);
 media.addEventListener('seeked', () => updateTime());
 media.addEventListener('loadedmetadata', () => {
   $('stage').classList.toggle('video', media.videoWidth > 0);
+  if ($('lyricsView').open) showLyrics(); // 次の曲に移ったら歌詞も切り替える
   updateTime();
 });
 media.addEventListener('error', () => {
@@ -655,18 +754,32 @@ media.addEventListener('error', () => {
 });
 
 $('fileInput').onchange = async (e) => { await addFiles([...e.target.files]); e.target.value = ''; };
-$('ytAdd').onclick = addYouTube;
-$('ytUrl').onkeydown = (e) => { if (e.key === 'Enter') addYouTube(); };
-$('search').oninput = renderList;
+$('search').oninput = renderLibrary;
 $('sort').value = settings.sort;
-$('sort').onchange = () => { settings.sort = $('sort').value; saveSettings(); renderList(); };
-document.querySelectorAll('.chips button').forEach((b) => {
-  b.onclick = () => {
-    filter = b.dataset.filter;
-    document.querySelectorAll('.chips button').forEach((x) => x.classList.toggle('on', x === b));
-    renderList();
-  };
-});
+$('sort').onchange = () => { settings.sort = $('sort').value; saveSettings(); renderLibrary(); };
+$('playAll').onclick = () => {
+  const first = tracksIn(view)[0];
+  if (first) playFrom(view, first);
+  else toast('このフォルダにはまだ曲がありません');
+};
+$('addSongs').onclick = () => songPicker(folderOf(view));
+$('reorderBtn').onclick = () => { reordering = !reordering; renderLibrary(); };
+$('renameFolder').onclick = () => {
+  const f = folderOf(view);
+  const name = prompt('フォルダの名前', f.name)?.trim();
+  if (!name) return;
+  f.name = name;
+  saveFolder(f);
+  refresh();
+};
+$('deleteFolder').onclick = async () => {
+  const f = folderOf(view);
+  if (!confirm(`フォルダ「${f.name}」を削除しますか？\n中の曲は「すべて」に残ります。`)) return;
+  await db('folders', 'readwrite', (s) => s.delete(f.id));
+  folders = folders.filter((x) => x !== f);
+  view = 'all';
+  refresh();
+};
 document.querySelectorAll('nav button').forEach((b) => { b.onclick = () => showView(b.dataset.view); });
 
 $('wake').checked = settings.wake;
@@ -677,7 +790,13 @@ $('importInput').onchange = async (e) => { if (e.target.files[0]) await importBa
 // ---------- 起動 ----------
 media.volume = settings.volume;
 showTrack();
-db('tracks', 'readonly', (s) => s.getAll())
-  .then((all) => { tracks = all; renderList(); if (!all.length) showView('library'); })
-  .catch(() => toast('保存領域を開けません（プライベートモードでは使えないことがあります）'));
+Promise.all([
+  db('tracks', 'readonly', (s) => s.getAll()),
+  db('folders', 'readonly', (s) => s.getAll()),
+]).then(([t, f]) => {
+  tracks = t.filter((x) => x.type === 'file'); // 以前の版で登録したYouTubeの項目は表示しない
+  folders = f.sort((a, b) => a.createdAt - b.createdAt);
+  refresh();
+  if (!tracks.length) showView('library');
+}).catch(() => toast('保存領域を開けません（プライベートモードでは使えないことがあります）'));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

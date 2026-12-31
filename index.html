@@ -20,11 +20,15 @@
     <div id="stage">
       <video id="media" playsinline preload="metadata"></video>
       <div id="audioArt">♪</div>
-      <div id="ytBox" hidden><div id="ytPlayer"></div></div>
     </div>
 
     <div class="titlebar">
-      <div id="nowTitle" class="title">曲が選ばれていません</div>
+      <div class="titlebox">
+        <div id="nowTitle" class="title">曲が選ばれていません</div>
+        <div id="queueLabel" class="sub"></div>
+      </div>
+      <button id="renameBtn" class="icon" aria-label="名前を変更">✎</button>
+      <button id="folderBtn" class="icon" aria-label="フォルダに追加">📁</button>
       <button id="favBtn" class="icon" aria-label="お気に入り">☆</button>
     </div>
 
@@ -43,16 +47,15 @@
       <button id="nextBtn" aria-label="次の曲">⏭</button>
     </div>
 
-    <div class="card" id="keyCard">
+    <div class="card">
       <div class="keyrow">
         <button id="keyDown" class="keybtn" aria-label="キーを下げる">♭<small>下げる</small></button>
         <button id="keyValue" class="keyvalue" title="タップで原曲キーに戻す"><b id="keyNum">0</b><small id="keyName">原曲キー</small></button>
         <button id="keyUp" class="keybtn" aria-label="キーを上げる">♯<small>上げる</small></button>
       </div>
-      <p id="keyNote" class="note" hidden>YouTubeの音声はキー変更できません。上の数字は「歌いたいキー」のメモとして保存されます。</p>
     </div>
 
-    <details class="card" id="toneCard">
+    <details class="card">
       <summary>速さ・微調整・ボーカル低減</summary>
       <label class="row">速さ <input id="speed" type="range" min="0.5" max="1.5" step="0.05" value="1"><output id="speedOut">1.00x</output></label>
       <label class="row">微調整 <input id="cents" type="range" min="-50" max="50" step="1" value="0"><output id="centsOut">0</output></label>
@@ -62,18 +65,25 @@
     </details>
 
     <div class="card">
+      <div class="cardhead">
+        <h2>歌詞</h2>
+        <button id="lyricsOpen">大きく表示</button>
+      </div>
+      <textarea id="lyrics" rows="6" aria-label="歌詞" placeholder="歌詞を貼り付け・入力できます"></textarea>
+    </div>
+
+    <div class="card">
       <div class="btnrow">
         <button id="aBtn">A点</button>
         <button id="bBtn">B点</button>
         <button id="abClear">解除</button>
-        <button id="repeatBtn">リピート: なし</button>
+        <button id="repeatBtn">繰返し: なし</button>
       </div>
       <div class="btnrow"><button id="markBtn">＋ 今の位置を頭出し登録</button></div>
       <ul id="marks" class="marks"></ul>
     </div>
 
-    <div class="card" id="memoCard">
-      <label>曲名<input id="titleInput" type="text"></label>
+    <div class="card">
       <label>原曲キー<select id="origKey"></select></label>
       <label>メモ<textarea id="memo" rows="3" placeholder="例：サビがきつい日は−2"></textarea></label>
     </div>
@@ -81,26 +91,29 @@
 
   <!-- ライブラリ -->
   <section id="view-library" class="view">
-    <div class="toolbar">
-      <label class="primary filebtn">＋ 音声・動画を追加<input id="fileInput" type="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.mp4,.mov,.webm" multiple hidden></label>
+    <label class="primary filebtn addfile">＋ 音声・動画を追加<input id="fileInput" type="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.mp4,.mov,.webm" multiple hidden></label>
+
+    <div id="folderBar" class="chips"></div>
+
+    <div id="folderTools" class="folderTools" hidden>
+      <div class="btnrow">
+        <button id="playAll" class="primary">▶ 最初から再生</button>
+        <button id="addSongs">曲を追加</button>
+      </div>
+      <div class="btnrow">
+        <button id="reorderBtn">順番を変える</button>
+        <button id="renameFolder">名前変更</button>
+        <button id="deleteFolder">フォルダ削除</button>
+      </div>
     </div>
-    <div class="ytadd">
-      <input id="ytUrl" type="url" inputmode="url" placeholder="YouTubeのURLを貼り付け">
-      <button id="ytAdd">追加</button>
-    </div>
+
     <div class="filters">
-      <input id="search" type="search" placeholder="曲名・メモで検索">
-      <select id="sort">
+      <input id="search" type="search" placeholder="曲名・歌詞・メモで検索">
+      <select id="sort" aria-label="並べ替え">
         <option value="added">追加順</option>
         <option value="played">最近再生</option>
         <option value="title">曲名順</option>
       </select>
-    </div>
-    <div class="chips">
-      <button data-filter="all" class="on">すべて</button>
-      <button data-filter="fav">★お気に入り</button>
-      <button data-filter="file">ファイル</button>
-      <button data-filter="yt">YouTube</button>
     </div>
     <ul id="list" class="list"></ul>
   </section>
@@ -113,7 +126,7 @@
     </div>
     <div class="card">
       <h2>バックアップ</h2>
-      <p class="note">キー・メモ・お気に入り・頭出し・YouTubeのリストを保存します。音声・動画ファイル本体は含まれません。復元後に同じファイルを追加すると、設定が引き継がれます。</p>
+      <p class="note">フォルダ・歌詞・キー・メモ・お気に入り・頭出しを保存します。音声・動画ファイル本体は含まれません。復元後に同じファイルを追加すると、設定が引き継がれます。</p>
       <div class="btnrow">
         <button id="exportBtn">書き出す</button>
         <label class="filebtn">読み込む<input id="importInput" type="file" accept=".json,application/json" hidden></label>
@@ -122,14 +135,37 @@
     <div class="card">
       <h2>使い方のヒント</h2>
       <ul class="note">
-        <li>⏪⏩ は長押ししている間だけ早戻し・早送りします。</li>
+        <li>⏪⏩ は短く押すと10秒移動、長押しで早戻し・早送りします。</li>
         <li>キーの数字をタップすると原曲キーに戻ります。</li>
-        <li>キー・速さ・メモは曲ごとに自動保存されます。</li>
-        <li>ホーム画面に追加すると、アプリのように使えます。</li>
+        <li>フォルダから曲を選ぶと、そのフォルダの順番で続けて再生します。</li>
+        <li>曲の「⋯」から、名前の変更・フォルダへの追加・削除ができます。</li>
       </ul>
     </div>
   </section>
 </main>
+
+<!-- メニュー（曲の操作・フォルダ選び） -->
+<dialog id="sheet">
+  <h2 id="sheetTitle"></h2>
+  <div id="sheetBody"></div>
+  <button id="sheetClose">閉じる</button>
+</dialog>
+
+<!-- 歌詞の大きな表示 -->
+<dialog id="lyricsView">
+  <div class="lyricsHead">
+    <div id="lyricsTitle" class="title"></div>
+    <button id="fontDown" aria-label="文字を小さく">A−</button>
+    <button id="fontUp" aria-label="文字を大きく">A＋</button>
+    <button id="lyricsClose" aria-label="閉じる">✕</button>
+  </div>
+  <div id="lyricsText"></div>
+  <div class="btnrow">
+    <button id="lyBack">−5秒</button>
+    <button id="lyPlay" class="primary" aria-label="再生・一時停止">▶</button>
+    <button id="lyFwd">+5秒</button>
+  </div>
+</dialog>
 
 <div id="toast" role="status"></div>
 

@@ -28,15 +28,16 @@ input[type=text], input[type=url], input[type=search], select, textarea {
 input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 
 #stage { background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; position: relative; }
-#media, #ytBox, #ytBox iframe { width: 100%; height: 100%; display: block; }
-#media { object-fit: contain; }
+#media { width: 100%; height: 100%; display: block; object-fit: contain; }
 #audioArt { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 72px; color: var(--accent); background: #15151d; }
-#stage.video #audioArt, #stage.yt #audioArt { display: none; }
-#stage.yt #media { display: none; }
+#stage.video #audioArt { display: none; }
 
-.titlebar { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; }
+.titlebar { display: flex; align-items: center; gap: 4px; margin: 10px 0 4px; }
+.titlebox { flex: 1; min-width: 0; }
 .title { flex: 1; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.icon { font-size: 22px; min-width: 44px; padding: 4px; }
+.sub { font-size: 12px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub:empty { display: none; }
+.icon { font-size: 20px; min-width: 44px; padding: 4px; }
 #favBtn.on { color: #ffd34d; }
 
 .times { display: flex; justify-content: space-between; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
@@ -50,6 +51,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .card button, .card .filebtn { background: #252533; }
 .card button.on { background: #3a2f70; }
 .card h2 { font-size: 15px; margin: 0 0 8px; }
+.cardhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.cardhead h2 { margin: 0; }
 .card label { display: block; font-size: 13px; color: var(--sub); margin: 6px 0; }
 .card label input[type=text], .card label select, .card label textarea { margin-top: 4px; color: var(--text); }
 .card label.row { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
@@ -74,13 +77,13 @@ summary { cursor: pointer; padding: 4px 0; }
 .note { font-size: 12px; color: var(--sub); line-height: 1.6; }
 ul.note { padding-left: 18px; }
 
-.toolbar .filebtn { display: block; text-align: center; padding: 12px; }
-.primary { background: var(--accent); border-color: var(--accent); font-weight: 700; }
-.ytadd, .filters { display: flex; gap: 6px; margin-top: 8px; }
-.ytadd button { white-space: nowrap; }
-.filters select { width: auto; }
+.addfile { display: block; text-align: center; padding: 12px; }
+.primary, .btnrow button.primary, dialog button.primary { background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.filters { display: flex; gap: 6px; margin-top: 8px; }
+.filters select { width: auto; margin-left: auto; }
 .chips { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
-.chips button { font-size: 13px; border-radius: 22px; }
+.chips button { font-size: 13px; border-radius: 22px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips button.newfolder { border-style: dashed; color: var(--sub); }
 
 .list { list-style: none; padding: 0; margin: 0; }
 .list li { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 6px 0; }
@@ -88,8 +91,22 @@ ul.note { padding-left: 18px; }
 .list .item { flex: 1; min-width: 0; text-align: left; background: none; border: none; }
 .list .name, .list .meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .meta { font-size: 12px; color: var(--sub); }
-.list .icon { background: none; border: none; font-size: 18px; }
-.list .empty { color: var(--sub); justify-content: center; padding: 32px 0; border: none; }
+.list .icon { background: none; border: none; }
+.list .empty { color: var(--sub); justify-content: center; text-align: center; padding: 32px 0; border: none; }
+
+dialog { color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+dialog::backdrop { background: rgba(0, 0, 0, .7); }
+#sheet { width: min(92vw, 480px); max-height: 80vh; padding: 14px; }
+#sheet h2 { font-size: 15px; margin: 0 0 10px; overflow-wrap: anywhere; }
+#sheetBody { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+#sheet > button { width: 100%; }
+.pick { display: flex; align-items: center; gap: 10px; min-height: 44px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.pick input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+
+#lyricsView { width: 100%; max-width: 560px; height: 100%; max-height: 100%; border: none; border-radius: 0; padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 8px); }
+#lyricsView[open] { display: flex; flex-direction: column; gap: 8px; }
+.lyricsHead { display: flex; align-items: center; gap: 6px; }
+#lyricsText { flex: 1; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; text-align: center; -webkit-overflow-scrolling: touch; }
 
 nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 nav button { flex: 1; border: none; border-radius: 0; background: none; color: var(--sub); display: flex; flex-direction: column; align-items: center; gap: 2px; }
